@@ -1,0 +1,5 @@
+==================== s01_ingest ====================
+'timed out' thrown while requesting HEAD https://huggingface.co/datasets/open-r1/codeforces/resolve/fbe3f6e903ee854eec2e69e9d96d0306cde59baf/codeforces.py
+Retrying in 1s [Retry 1/5].
+'timed out' thrown while requesting HEAD https://huggingface.co/datasets/open-r1/codeforces/resolve/fbe3f6e903ee854eec2e69e9d96d0306cde59baf/codeforces.py
+Retrying in 2s [Retry 2/5].

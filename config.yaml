@@ -1,0 +1,270 @@
+# Codeforces 技能簇数据预处理 - MVP 配置
+# 所有阶段脚本都从这里读取参数，保证可复现。
+
+seed: 42
+
+# ---------------------------------------------------------------------------
+# 数据集与版本固定
+# 首次拉取后把对应 commit hash 填进来（null = 用 main，最新）。
+# ---------------------------------------------------------------------------
+datasets:
+  codeforces: open-r1/codeforces
+  codeforces_config: verifiable
+  submissions: open-r1/codeforces-submissions
+  cots: open-r1/codeforces-cots
+
+revisions:
+  codeforces: fbe3f6e903ee854eec2e69e9d96d0306cde59baf
+  submissions: 07e7bf31f284b0e90e02dfc7ab675d5821e1c068
+  cots: 39ac85c150806230473c70ad72c31f6232fe3f41
+
+# ---------------------------------------------------------------------------
+# 产物路径
+# ---------------------------------------------------------------------------
+paths:
+  data_dir: data
+  raw_dir: data/raw
+  interim_dir: data/interim
+  output_dir: data/output
+  cache_dir: data/cache
+
+# ---------------------------------------------------------------------------
+# MVP 限额：先把流程跑通，不追规模
+# use_fixtures=true 时用本地合成数据，不联网下载 HF（便于离线验证全链路）
+# ---------------------------------------------------------------------------
+mvp:
+  # 生产默认走真实 HF 数据；离线冒烟可用环境变量 USE_FIXTURES=1 临时覆盖。
+  use_fixtures: false
+  fixtures_n_problems: 36
+  # 文档固定的 8 类 broad family（uncovered 自动排除，不必列）
+  families:
+    - Dynamic Programming
+    - Greedy Algorithms
+    - Sorting
+    - Complete Search
+    - Bit Manipulation
+    - Range Queries
+    - Amortized Analysis
+    - Data Structures
+  # 全局题数上限（安全天花板）。日常用 per_family_problems 控规模，这里留高即可。
+  max_problems: 100000
+  # 每个 broad family 的题目配额上限：控 token + 平衡各 family 规模，避免生成质量偏差。
+  # s02 内按 priority(rating 命中区间 + 有 editorial + 有 tags) 降序，每 family 取 top-N。
+  # 目标 72 簇(8 family × 9 簇)时 150~250 较稳；0 = 关闭配额（退回全局 top-N，旧行为）。
+  # 可用环境变量 PER_FAMILY_PROBLEMS 覆盖。
+  per_family_problems: 200
+  # 【按 family 均衡进 pool 的主控旋钮】每个 editorial-sketch family 最多送多少条解去做
+  # s06 signature(贵)。0=不限(旧行为)。原理：kept 要求 sig==sketch family，故按 sketch
+  # family 给 s06 设上限 ≈ 让 pool 按 signature family 均衡，避免为某类(如 Amortized)
+  # 标注一大堆却几乎不进 pool。入口仍用 per_family_problems(tag, 宽口径)保证各类有原料，
+  # s05(每题 1 次, 便宜)探明类别，s06 在此按 sketch-family 均衡花贵 token。
+  # 经验 kept 率 ~0.43(预过滤后)：想每类进 pool ~T 条，预算设 ~2.3T。可用 PER_FAMILY_SIGNATURE_BUDGET 覆盖。
+  per_family_signature_budget: 0
+  max_accepted_per_problem: 3
+  # 扫描 submissions 时的上限
+  max_submissions_scan: 5000000
+
+# ---------------------------------------------------------------------------
+# problem 级过滤规则
+# ---------------------------------------------------------------------------
+filter:
+  drop_interactive: true
+  require_executable: true
+  require_tests: true
+  rating_min: 1200
+  rating_max: 2400
+  keep_missing_editorial: true   # 保留但降优先级
+  keep_missing_tags: true
+
+# ---------------------------------------------------------------------------
+# accepted 代表解抽样
+# ---------------------------------------------------------------------------
+accepted:
+  prefer_python: true
+  python_keep: 1
+  cpp_keep: 2
+  weights:
+    language_priority: 0.30
+    runtime_rank: 0.20
+    memory_rank: 0.15
+    structural_clarity: 0.20
+    novelty: 0.15
+
+# ---------------------------------------------------------------------------
+# solution signature / confidence
+# MVP 把阈值放宽到 0.7 以保证有样本入池；放量阶段调回 0.8
+# ---------------------------------------------------------------------------
+signature:
+  # 文档：>=0.80 入聚类池；0.70-0.80 待人工抽查；<0.70 剔除。
+  # 纯度优先定稿：阈值回到 0.80（更干净的入池信号）。
+  confidence_threshold: 0.80
+  audit_low_threshold: 0.70
+  # 省 token：confidence <= w_static*static + (w_llm+w_ed+w_cf)。当 static_feature_score
+  # 低到「即使 LLM/editorial/constraint 全满分也够不到 pool 阈值」时，这条解数学上不可能入池，
+  # 其 s06 DeepSeek 调用是 100% 可预判的浪费 —— 在 s06 前(纯静态)直接预过滤，不调 LLM。
+  # 对聚类池无任何影响(s07 只用 kept)。实测可砍掉 ~57% 的 s06 调用。
+  # 设 false 可恢复"对所有代表解都调 LLM"的旧行为。
+  static_prefilter: true
+  weights:
+    static_feature_score: 0.35
+    llm_reviewer_score: 0.35
+    editorial_agreement: 0.20
+    constraint_fit: 0.10
+
+# ---------------------------------------------------------------------------
+# embedding（默认本地 ST；离线/不可用时回退 hashing 向量）
+# ---------------------------------------------------------------------------
+embedding:
+  # backend: auto = 先试 sentence-transformers，失败回退 hashing；
+  #          st = 强制 ST；hashing = 强制离线 hashing（冒烟最快）
+  # 生产用代码专用 embedding 提升簇内"解法机制"判别力（all-mpnet 对代码区分度弱，
+  # 簇内余弦中位仅 ~0.67，把 purity 压在 ~0.5-0.9）。
+  # 默认代码检索 ST 模型（CodeSearchNet 训练，标准架构、stock transformers 直接可加载）。
+  # 备选：jinaai/jina-embeddings-v2-base-code（需 trust_remote_code + 旧版 transformers）；
+  #       文档推荐的 voyage-code-3（需装 voyageai + VOYAGE_API_KEY，质量更高、按量计费）。
+  # 可用 EMB_MODEL / EMB_BACKEND 环境变量覆盖。
+  backend: st
+  model: flax-sentence-embeddings/st-codesearch-distilroberta-base
+  trust_remote_code: false
+  dim: 768
+  weights:
+    problem: 0.35
+    solution: 0.45
+    tag: 0.20
+  # 可选 PCA/SVD 压维以加速聚类；null = 不压
+  pca_dim: null
+
+# ---------------------------------------------------------------------------
+# 聚类
+# ---------------------------------------------------------------------------
+cluster:
+  min_cluster_size: 12
+  max_cluster_size: 80
+  kmeans_k_min: 2
+  kmeans_k_max: 12
+  use_hdbscan: true
+  hdbscan_min_cluster_size: 10
+  hdbscan_min_samples: 5
+  # 第二遍触发：簇 silhouette 低于此值则用 HDBSCAN 清噪
+  low_silhouette_threshold: 0.15
+  # 簇内纯度低于此值触发清噪/拆分
+  purity_split_threshold: 0.80
+  # 离线 fixtures 冒烟时把最小簇放宽，保证能产出簇
+  mvp_min_cluster_size: 5
+  # 纯度优先：簇内成员若与 medoid 的余弦低于此值则剪除（离群），剩余<min_size 则丢簇。
+  # 0 = 关闭剪枝。提纯阶段建议 0.45~0.55；冲 0.85 purity 时上调到 0.65~0.70。
+  cohesion_min: 0.65
+  # 同时按 dominant 规范 subtype 提纯：非主流 subtype 成员剪除（剩余<min_size 回退仅余弦剪枝）。
+  subtype_purity_prune: true
+
+# ---------------------------------------------------------------------------
+# 簇样本配置 5 / 5 / 3
+# ---------------------------------------------------------------------------
+samples:
+  n_positive: 5
+  n_hard_negative: 5
+  n_failure: 3
+
+# ---------------------------------------------------------------------------
+# 质检（MVP 仅记录不拦截）
+# ---------------------------------------------------------------------------
+quality:
+  enforce_gates: true
+  # 文档生产门槛（换代码专用 embedding 后启用）：
+  #   positive_purity >= 0.85，signature_agreement >= 0.80，最终通过簇 >= 60（目标 72）。
+  positive_purity_min: 0.85
+  signature_agreement_min: 0.80
+  # 路线A(务实)：有效目标为 5-6 个"读代码"可分的 family(DP / Greedy / Data Structures /
+  # Complete Search / Sorting，Bit 尽力)，每类冲 ~10-12 个细分簇 → 总量目标 ~60、最低 ~48。
+  # Amortized Analysis / Range Queries 在签名口径下被 Greedy / Data Structures 吸收，
+  # 不单列目标(它们的入口题仍作原料，重分类后进真实 family 的 pool)。
+  final_min_clusters: 48
+  target_clusters: 60
+  # signature_agreement 三分量权重。文档原值 0.4/0.4/0.2(static-vs-llm / llm-vs-editorial /
+  # static-vs-editorial)。但实测：静态启发式标注器与 LLM 子类型仅 ~19% 一致(基本是噪声)，
+  # 而两个独立强信号 llm(读代码)-vs-editorial(读题解) 一致 ~78%。让噪声源占 60% 权重会
+  # 错杀本应达标的簇。故把权重移向 llm-vs-editorial(认证两个强信号一致)，静态仅作弱 tie-break。
+  # 想回到文档原始定义：改成 0.4 / 0.4 / 0.2 即可。
+  agreement_weights:
+    static_llm: 0.15
+    llm_editorial: 0.70
+    static_editorial: 0.15
+  # 人工抽查清单（文档"质检门槛与拒绝规则"节）
+  audit_sample_frac: 0.15
+  audit_min_per_family: 2
+  audit_borderline_low: 0.75
+  audit_borderline_high: 0.85
+
+# ---------------------------------------------------------------------------
+# 成本/时间估算器（dry-run，不调用任何付费 API）
+# 用于在真正开工前预测 deepseek token 量与 Qwen 运行时长
+# ---------------------------------------------------------------------------
+estimate:
+  chars_per_token: 3.5          # 粗略 token 估算：tokens ≈ chars / cpt
+  out_tokens_per_call: 400      # 每次 LLM 调用的平均输出 token
+  # 优化策略（deepseek-only）：静态特征强一致就采信，不调 LLM
+  static_trust_threshold: 0.8   # static_feature_score >= 此值的解直接采信
+  dedup_near_duplicates: true   # 同题近重复代码只标一次
+  representatives_per_cluster: 8 # 每个预簇最多标注的代表解数
+  # 价格留空则只报 token 量；填上你的 deepseek 单价(美元/百万token)即可出钱数
+  price_in_per_mtok: null
+  price_out_per_mtok: null
+  # Qwen 真跑（第二轮）时间估算
+  qwen_target_clusters: 72
+  qwen_problems_per_cluster: 10 # 需要跑 Qwen 的题数(正例+hard negative)
+  qwen_samples_per_problem: 2   # 采样次数 n
+  qwen_seconds_per_sample: 8    # 单次生成平均秒数(多卡 batched 下的等效值)
+  qwen_parallelism: 8           # 等效并行度
+
+# ---------------------------------------------------------------------------
+# LLM reviewer：deepseek-v4-pro（OpenAI 兼容）
+# 没有 API key 时自动回退到确定性 mock，保证流程可离线跑通
+# ---------------------------------------------------------------------------
+llm:
+  provider: deepseek
+  model: deepseek-v4-pro
+  base_url: https://api.deepseek.com
+  # 单 key：export DEEPSEEK_API_KEY=sk-xxx
+  api_key_env: DEEPSEEK_API_KEY
+  # 多 key 并行（推荐）：export DEEPSEEK_API_KEYS=sk-a,sk-b,sk-c,sk-d
+  # 逗号/空格/换行分隔；请求按 key 轮转，互相独立计速率与并发。
+  api_keys_env: DEEPSEEK_API_KEYS
+  temperature: 0.0
+  # signature 返回较长（含 code_evidence），2048 会被截断导致 JSON 解析失败
+  max_tokens: 4096
+  max_retries: 5
+  timeout: 120
+  allow_mock: true
+  # 每个 key 的并发数；总并发 = per_key_concurrency * key 数量。
+  per_key_concurrency: 8
+  # 兼容旧字段：单 key 时的并发上限（多 key 时由上式接管）
+  max_concurrency: 8
+  # 每个 key 的每分钟请求上限（0 = 不限速）。deepseek 有 RPM 限制时填。
+  requests_per_minute: 0
+
+# ---------------------------------------------------------------------------
+# 两阶段复验 / 执行（s11 与 M2 共用）
+# ---------------------------------------------------------------------------
+execute:
+  generated_tests_dir: data/generated_tests
+  download_max_workers: 8
+  # 执行器后端：subprocess（本地，适合真人 accepted）/ piston（沙箱，适合 Qwen 输出）
+  # 无 Docker 权限时回退 subprocess：在自有机器上跑自有模型产出，风险可控。
+  backend: subprocess
+  piston_url: http://localhost:2000
+  time_limit_s: 5
+  memory_limit_mb: 256
+  max_tests_per_problem: 50
+
+# ---------------------------------------------------------------------------
+# 小模型失败例（M2）
+# ---------------------------------------------------------------------------
+qwen:
+  model: Qwen/Qwen2.5-Coder-7B-Instruct
+  tensor_parallel_size: 1
+  temperature: 0.2
+  top_p: 0.95
+  max_new_tokens: 8192
+  n: 2
+  failures_per_cluster: 3
+  min_real_failures_per_cluster: 2

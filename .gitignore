@@ -1,0 +1,22 @@
+# 生成的产物与缓存
+data/raw/
+data/interim/
+data/output/
+data/cache/
+data/generated_tests/
+data/logs/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 模型/数据缓存
+.cache/
+*.npy
+
+# 密钥（绝不入库）
+.env
+.env.*
+!.env.example
